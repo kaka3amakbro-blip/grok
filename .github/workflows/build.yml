@@ -1,53 +1,73 @@
-name: Build APK from ZIP
+name: Android Debug APK
 
 on:
   push:
-    branches: [ "main" ]
+    branches: [development]
   workflow_dispatch:
 
-jobs:
-  build:
-    runs-on: ubuntu-latest
-    steps:
-      - name: Checkout repository
-        uses: actions/checkout@v4
+permissions:
+  contents: read
 
-      - name: Unzip project file
-        run: |
-          mkdir -p project_files
-          ZIP_FILE=$(find . -maxdepth 1 -name "*.zip" | head -n 1)
-          echo "Unzipping: $ZIP_FILE"
-          unzip -q "$ZIP_FILE" -d project_files
+jobs:
+  build-debug-apk:
+    name: Build Debug APK
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v4
 
       - name: Set up JDK 17
         uses: actions/setup-java@v4
         with:
-          distribution: 'temurin'
+          distribution: temurin
           java-version: '17'
 
-      - name: Prepare and Build APK
+      - name: Set up Gradle 8.9
+        uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.9'
+
+      - name: Set up Android SDK
+        uses: android-actions/setup-android@v3
+
+      - name: Install Android API 35 packages
+        run: sdkmanager "platform-tools" "platforms;android-35" "build-tools;34.0.0" "build-tools;35.0.0"
+
+      - name: Extract Android project
+        shell: bash
         run: |
-          # البحث عن مكان ملف بناء الأندرويد
-          BUILD_FILE=$(find project_files -name "build.gradle" -o -name "build.gradle.kts" | head -n 1)
-          if [ -z "$BUILD_FILE" ]; then
-            echo "Error: build.gradle not found!"
+          set -euo pipefail
+          zip_file="$(find . -maxdepth 1 -type f -name '*.zip' -print -quit)"
+          if [[ -z "$zip_file" ]]; then
+            echo "No project ZIP found at repository root." >&2
             exit 1
           fi
-          PROJECT_DIR=$(dirname "$BUILD_FILE")
-          echo "Project directory is: $PROJECT_DIR"
-          cd "$PROJECT_DIR"
-          
-          # إذا لم يكن gradlew موجوداً، سيقوم النظام بإنشائه تلقائياً
-          if [ ! -f "gradlew" ]; then
-            echo "gradlew missing, generating gradle wrapper..."
-            gradle wrapper
-          fi
-          
-          chmod +x gradlew
-          ./gradlew assembleDebug
+          mkdir -p "$RUNNER_TEMP/project"
+          unzip -q "$zip_file" -d "$RUNNER_TEMP/project"
+          test -f "$RUNNER_TEMP/project/meshkhal/settings.gradle.kts"
 
-      - name: Upload APK Artifact
+      - name: Generate and verify Gradle wrapper
+        working-directory: ${{ runner.temp }}/project/meshkhal
+        shell: bash
+        run: |
+          set -euo pipefail
+          if [[ ! -f gradlew || ! -f gradle/wrapper/gradle-wrapper.jar || ! -f gradle/wrapper/gradle-wrapper.properties ]]; then
+            gradle wrapper --gradle-version 8.9 --distribution-type bin
+          fi
+          test -f gradlew
+          test -f gradle/wrapper/gradle-wrapper.jar
+          test -f gradle/wrapper/gradle-wrapper.properties
+          chmod +x gradlew
+
+      - name: Run unit tests and build Debug APK
+        working-directory: ${{ runner.temp }}/project/meshkhal
+        run: ./gradlew --no-daemon clean testDebugUnitTest assembleDebug
+
+      - name: Upload Debug APK
         uses: actions/upload-artifact@v4
         with:
-          name: app-debug
-          path: '**/build/outputs/apk/debug/*.apk'
+          name: meshkhal-debug-apk
+          path: ${{ runner.temp }}/project/meshkhal/app/build/outputs/apk/debug/app-debug.apk
+          if-no-files-found: error
+          retention-days: 14
